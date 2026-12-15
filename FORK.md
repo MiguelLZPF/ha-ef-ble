@@ -32,6 +32,7 @@ Files that differ from upstream:
   `ct2_l{n}_voltage` next to the `l{n}_*` Smart Meter entries (reuse the existing
   `port_*` translations, so no translation file changes)
 - `custom_components/ef_ble/manifest.json`: `version` only
+- `CLAUDE.md`: one paragraph under the `@AGENTS.md` import saying fork work follows FORK.md
 - `FORK.md` (this file)
 
 The PR's manifest matcher is not included.
