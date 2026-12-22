@@ -1,3 +1,4 @@
+import logging
 import struct
 
 from ..packet import Packet
@@ -15,6 +16,21 @@ _CH2_VOLTAGE = 984  # + clamp number 1-3
 _CH2_CURRENT = 987
 _CH2_POWER = 990
 _CH2_FLAG = 993
+
+_LOGGER = logging.getLogger(__name__)
+
+# (voltage, current, power) field numbers per clamp, and each channel's total power
+_CT1_CLAMPS = ((956, 958, 962), (957, 959, 963), (771, 784, 772))
+_CT1_TOTAL_POWER = 515
+_CT2_CLAMPS = tuple(
+    (_CH2_VOLTAGE + n, _CH2_CURRENT + n, _CH2_POWER + n) for n in (1, 2, 3)
+)
+# Zero, or a magnitude the meter can really measure. The low bound matters as much as
+# the high one: corrupt floats are often denormals (1e-37) that would round to 0
+_VOLTAGE_RANGE = (50.0, 500.0)
+_CURRENT_RANGE = (1e-4, 500.0)
+_POWER_RANGE = (1e-4, 100_000.0)
+_CORRUPT_LOG_EVERY = 500
 
 
 def _wire_fields(buf: bytes) -> dict[int, float | int | bytes]:
@@ -61,8 +77,52 @@ def _wire_fields(buf: bytes) -> dict[int, float | int | bytes]:
     return out
 
 
+def _corrupt_reason(wire: dict[int, float | int | bytes]) -> str | None:
+    """
+    Say why a frame cannot be a real measurement, or None when it can
+
+    The meter itself can send garbage in some floats of a frame that is otherwise valid
+    (it passes the CRC and parses to its last byte). Other floats of the same frame can
+    be wrong and still look plausible, so callers must drop the frame, not the field.
+    """
+
+    def check(number: int, low_high: tuple[float, float]) -> str | None:
+        value = wire.get(number)
+        if value is None or value == 0:
+            return None
+        low, high = low_high
+        # written so that NaN fails it too
+        if isinstance(value, float) and low <= abs(value) <= high:
+            return None
+        return f"field {number} = {value!r}"
+
+    for clamps, total_number in (
+        (_CT1_CLAMPS, _CT1_TOTAL_POWER),
+        (_CT2_CLAMPS, _CH2_TOTAL_POWER),
+    ):
+        for voltage, current, power in clamps:
+            if reason := (
+                check(voltage, _VOLTAGE_RANGE)
+                or check(current, _CURRENT_RANGE)
+                or check(power, _POWER_RANGE)
+            ):
+                return reason
+        if reason := check(total_number, _POWER_RANGE):
+            return reason
+
+        total = wire.get(total_number)
+        powers = [wire.get(power) for _, _, power in clamps]
+        if total is None or None in powers:
+            continue
+        if abs(sum(powers) - total) > max(5.0, 0.05 * abs(total)):
+            return f"field {total_number} = {total!r}, its clamps add up to {sum(powers)!r}"
+    return None
+
+
 class Device(smart_meter.Device):
     """Smart Meter Dual CT"""
+
+    _corrupt_frames = 0
 
     SN_PREFIX = (b"ES81",)
     NAME_PREFIX = "EF-ES8"
@@ -84,9 +144,21 @@ class Device(smart_meter.Device):
     ct2_l2_active = Field[bool]()
     ct2_l3_active = Field[bool]()
 
-    def _update_ct2(self, payload: bytes):
-        wire = _wire_fields(payload)
+    def _drop_corrupt(self, wire: dict[int, float | int | bytes]) -> bool:
+        reason = _corrupt_reason(wire)
+        if reason is None:
+            return False
+        if self._corrupt_frames % _CORRUPT_LOG_EVERY == 0:
+            _LOGGER.warning(
+                "%s sent a corrupt frame, dropped (%s); %d dropped before it",
+                self.name,
+                reason,
+                self._corrupt_frames,
+            )
+        self._corrupt_frames += 1
+        return True
 
+    def _update_ct2(self, wire: dict[int, float | int | bytes]):
         total = wire.get(_CH2_TOTAL_POWER)
         if isinstance(total, float):
             self.pv_power_sum = round(total, 1)
@@ -116,10 +188,13 @@ class Device(smart_meter.Device):
 
         match packet.src, packet.cmd_set, packet.cmd_id:
             case (0x02, 0xFE, 0x15):
+                wire = _wire_fields(packet.payload)
+                if self._drop_corrupt(wire):
+                    return True
                 self.update_from_bytes(
                     bk622_common_pb2.DisplayPropertyUpload, packet.payload
                 )
-                self._update_ct2(packet.payload)
+                self._update_ct2(wire)
                 processed = True
 
         if not self.l1_active:

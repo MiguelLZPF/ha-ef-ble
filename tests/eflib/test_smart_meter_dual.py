@@ -96,7 +96,8 @@ async def test_ct1_decode_is_unchanged(device):
 
 
 async def test_channel_total_is_kept(device):
-    await device.data_parse(_packet(_ct1() + _ct2(total=612.34)))
+    watts = (100.0, 200.0, 312.34)
+    await device.data_parse(_packet(_ct1() + _ct2(watts=watts, total=612.34)))
 
     assert device.pv_power_sum == 612.3
 
@@ -133,3 +134,63 @@ async def test_payload_without_ct2_on_new_device_sets_nothing(device):
 async def test_truncated_payload_does_not_raise(device, cut):
     payload = _ct1() + _ct2()
     await device.data_parse(_packet(payload[:-cut]))
+
+
+def _ct1_l3(volt=228.9, amp=4.93, watt=1118.6, total=1118.6, flag=True) -> bytes:
+    msg = bk622_common_pb2.DisplayPropertyUpload()
+    msg.pow_get_sys_grid = total
+    for phase in (1, 2):
+        setattr(msg, f"grid_connection_vol_L{phase}", 228.7)
+        setattr(msg, f"grid_connection_amp_L{phase}", 0.0)
+        setattr(msg, f"grid_connection_power_L{phase}", 0.0)
+        setattr(msg, f"grid_connection_flag_L{phase}", True)
+    msg.grid_connection_vol_L3 = volt
+    msg.grid_connection_amp_L3 = amp
+    msg.grid_connection_power_L3 = watt
+    msg.grid_connection_flag_L3 = flag
+    return msg.SerializeToString()
+
+
+# Shapes seen on a real meter on 2026-12-22: a frame that passes every checksum and
+# parses to its last byte, with garbage in some of its floats
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param(_ct1_l3(watt=9.78e32) + _ct2(), id="huge-power"),
+        pytest.param(_ct1_l3(total=1.5e31) + _ct2(), id="huge-total"),
+        pytest.param(_ct1_l3(volt=-4.5e-08, amp=782.465) + _ct2(), id="bad-current"),
+        pytest.param(_ct1_l3(volt=float("nan")) + _ct2(), id="nan"),
+        pytest.param(_ct1_l3(watt=float("inf")) + _ct2(), id="inf"),
+        pytest.param(_ct1_l3(watt=0.0) + _ct2(), id="phase-lost-from-total"),
+        pytest.param(_ct1_l3() + _ct2(amps=(3.8e-37, 2.0, 3.0)), id="ct2-denormal"),
+        pytest.param(_ct1_l3() + _ct2(watts=(100.0, -8.9e23, 300.0)), id="ct2-power"),
+    ],
+)
+async def test_corrupt_frame_is_dropped_whole(device, payload):
+    good = _ct1_l3() + _ct2()
+    await device.data_parse(_packet(good))
+    before = {name: getattr(device, name) for name in ("l3_power", "l3_current")}
+    before |= {f"ct2_l{n}_power": getattr(device, f"ct2_l{n}_power") for n in (1, 2, 3)}
+    before["l3_voltage"] = device.l3_voltage
+
+    assert await device.data_parse(_packet(payload)) is True
+
+    assert {name: getattr(device, name) for name in before} == before
+    assert not device.updated_fields
+
+
+async def test_good_frame_after_a_corrupt_one_is_used(device):
+    await device.data_parse(_packet(_ct1_l3(watt=9.78e32) + _ct2()))
+    await device.data_parse(_packet(_ct1_l3(watt=1100.0, total=1100.0) + _ct2()))
+
+    assert device.l3_power == 1100.0
+
+
+@pytest.mark.parametrize(
+    ("volt", "amp", "watt"),
+    [(0.0, 0.0, 0.0), (229.0, 0.0, 0.0), (229.0, 32.0, -7328.0), (229.0, 0.05, 0.4)],
+)
+async def test_physical_frames_are_kept(device, volt, amp, watt):
+    await device.data_parse(_packet(_ct1_l3(volt, amp, watt, watt) + _ct2()))
+
+    assert device.l3_power == pytest.approx(watt, abs=0.01)

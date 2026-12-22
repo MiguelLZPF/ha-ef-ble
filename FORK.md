@@ -39,5 +39,7 @@ The PR's manifest matcher is not included.
 
 ## Changelog
 
+- 1.3.2+es81.3: a frame with a value the meter cannot have measured is dropped whole. The
+  meter can send garbage floats inside a frame that passes every checksum.
 - 1.3.2+es81.2: CT2 per clamp (L1-L3 power, current, voltage, active flag) decoded from
   fields 985-996. Disabled by default; `pv_power_sum` (field 998) is unchanged.
