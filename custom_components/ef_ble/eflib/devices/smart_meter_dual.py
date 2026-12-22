@@ -122,7 +122,8 @@ def _corrupt_reason(wire: dict[int, float | int | bytes]) -> str | None:
 class Device(smart_meter.Device):
     """Smart Meter Dual CT"""
 
-    _corrupt_frames = 0
+    # frames dropped by `_drop_corrupt` since this device object was created
+    corrupt_frames = Field[int]()
 
     SN_PREFIX = (b"ES81",)
     NAME_PREFIX = "EF-ES8"
@@ -146,16 +147,20 @@ class Device(smart_meter.Device):
 
     def _drop_corrupt(self, wire: dict[int, float | int | bytes]) -> bool:
         reason = _corrupt_reason(wire)
+        dropped = self.corrupt_frames or 0
         if reason is None:
+            self.corrupt_frames = dropped
             return False
-        if self._corrupt_frames % _CORRUPT_LOG_EVERY == 0:
+        if dropped % _CORRUPT_LOG_EVERY == 0:
             _LOGGER.warning(
                 "%s sent a corrupt frame, dropped (%s); %d dropped before it",
                 self.name,
                 reason,
-                self._corrupt_frames,
+                dropped,
             )
-        self._corrupt_frames += 1
+        self.corrupt_frames = dropped + 1
+        self.update_callback("corrupt_frames")
+        self.update_state("corrupt_frames", self.corrupt_frames)
         return True
 
     def _update_ct2(self, wire: dict[int, float | int | bytes]):

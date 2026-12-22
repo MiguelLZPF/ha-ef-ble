@@ -176,7 +176,7 @@ async def test_corrupt_frame_is_dropped_whole(device, payload):
     assert await device.data_parse(_packet(payload)) is True
 
     assert {name: getattr(device, name) for name in before} == before
-    assert not device.updated_fields
+    assert device.updated_fields <= {"corrupt_frames"}
 
 
 async def test_good_frame_after_a_corrupt_one_is_used(device):
@@ -194,3 +194,24 @@ async def test_physical_frames_are_kept(device, volt, amp, watt):
     await device.data_parse(_packet(_ct1_l3(volt, amp, watt, watt) + _ct2()))
 
     assert device.l3_power == pytest.approx(watt, abs=0.01)
+
+
+async def test_corrupt_frames_are_counted_from_zero(device):
+    await device.data_parse(_packet(_ct1_l3() + _ct2()))
+    assert device.corrupt_frames == 0
+
+    seen = []
+    device.register_state_update_callback(seen.append, "corrupt_frames")
+    for _ in range(3):
+        await device.data_parse(_packet(_ct1_l3(watt=9.78e32) + _ct2()))
+
+    assert device.corrupt_frames == 3
+    assert seen == [1, 2, 3]
+    assert device.l3_power == pytest.approx(1118.6, abs=0.01)
+
+
+async def test_a_good_frame_keeps_the_count(device):
+    await device.data_parse(_packet(_ct1_l3(watt=9.78e32) + _ct2()))
+    await device.data_parse(_packet(_ct1_l3() + _ct2()))
+
+    assert device.corrupt_frames == 1

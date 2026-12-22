@@ -737,6 +737,9 @@
       "battery_full_capacity": {
         "name": "Full Capacity"
       },
+      "corrupt_frames": {
+        "name": "Corrupt Frames"
+      },
       "battery_cycles": {
         "name": "Charge Cycles"
       },

@@ -31,6 +31,7 @@ Files that differ from upstream:
 - `custom_components/ef_ble/sensor.py`: three entries `ct2_l{n}_power`, `ct2_l{n}_current`,
   `ct2_l{n}_voltage` next to the `l{n}_*` Smart Meter entries (reuse the existing
   `port_*` translations, so no translation file changes)
+- `custom_components/ef_ble/sensor.py` and `translations/en.json`: the `corrupt_frames` sensor
 - `custom_components/ef_ble/manifest.json`: `version` only
 - `CLAUDE.md`: one paragraph under the `@AGENTS.md` import saying fork work follows FORK.md
 - `FORK.md` (this file)
@@ -39,6 +40,8 @@ The PR's manifest matcher is not included.
 
 ## Changelog
 
+- 1.3.2+es81.4: diagnostic sensor `corrupt_frames` counts the dropped frames since the entry
+  was loaded.
 - 1.3.2+es81.3: a frame with a value the meter cannot have measured is dropped whole. The
   meter can send garbage floats inside a frame that passes every checksum.
 - 1.3.2+es81.2: CT2 per clamp (L1-L3 power, current, voltage, active flag) decoded from
